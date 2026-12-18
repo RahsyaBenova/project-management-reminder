@@ -13,15 +13,26 @@ export function emailAuth(url,key,fetcher = fetch) {
     return response.json();
   }
 
+  function verifiedVisitor(data) {
+    const user = data?.user;
+    const email = user?.email?.toLowerCase();
+    if (!user?.id || !email || !user.email_confirmed_at) return null;
+    const fullName = user.user_metadata?.full_name;
+    const name = typeof fullName === 'string' && fullName.trim() ? fullName.trim().slice(0,100) : email;
+    return {subject:user.id,email,name};
+  }
+
   return {
-    requestCode:email => post('otp',{email,create_user:true}),
+    requestCode(email,{challenge,redirectTo}) {
+      const query = new URLSearchParams({redirect_to:redirectTo});
+      return post('otp?' + query,{email,create_user:true,code_challenge:challenge,code_challenge_method:'s256'});
+    },
     async verifyCode(email,token) {
-      const data = await post('verify',{email,token,type:'email'});
-      const user = data?.user;
-      if (!user?.id || user.email?.toLowerCase() !== email || !user.email_confirmed_at) return null;
-      const fullName = user.user_metadata?.full_name;
-      const name = typeof fullName === 'string' && fullName.trim() ? fullName.trim().slice(0,100) : email;
-      return {subject:user.id,email,name};
+      const visitor = verifiedVisitor(await post('verify',{email,token,type:'email'}));
+      return visitor?.email === email ? visitor : null;
+    },
+    async exchangeLink(code,verifier) {
+      return verifiedVisitor(await post('token?grant_type=pkce',{auth_code:code,code_verifier:verifier}));
     }
   };
 }

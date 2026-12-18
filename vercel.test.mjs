@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { test } from 'node:test';
 import { PGlite } from '@electric-sql/pglite';
 import { postgresStore } from './postgres-store.mjs';
@@ -28,12 +28,16 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   const db = postgresStore(pool);
   const people = new Map();
   const mail = [];
+  const challenges = new Map();
   const ownerEmail = 'owner@example.test';
   const auth = emailAuth('https://test-project.supabase.co','publishable-test-key',async (url,options) => {
     const values = JSON.parse(options.body);
     assert.equal(options.headers.apikey,'publishable-test-key');
     if (url.pathname.endsWith('/otp')) {
       mail.push(values.email);
+      assert.equal(values.code_challenge_method,'s256');
+      assert.equal(url.searchParams.get('redirect_to'),base+'/events/api/email-callback');
+      challenges.set(values.email,values.code_challenge);
       if (!people.has(values.email)) {
         const id = randomUUID();
         await sql.query('insert into auth.users(id) values($1)',[id]);
@@ -41,15 +45,24 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
       }
       return Response.json({});
     }
-    assert.equal(values.type,'email');
-    const id = people.get(values.email);
-    if (!id || values.token !== otp) return Response.json({}, {status:403});
+    let email = values.email;
+    if (url.searchParams.get('grant_type') === 'pkce') {
+      email = 'link-user@example.test';
+      const challenge = createHash('sha256').update(values.code_verifier).digest('base64url');
+      if (values.auth_code !== linkCode || challenge !== challenges.get(email)) return Response.json({}, {status:403});
+    } else {
+      assert.equal(values.type,'email');
+      if (values.token !== otp) return Response.json({}, {status:403});
+    }
+    const id = people.get(email);
+    if (!id) return Response.json({}, {status:403});
     return Response.json({
-      user:{id,email:values.email,email_confirmed_at:new Date().toISOString()},
+      user:{id,email,email_confirmed_at:new Date().toISOString()},
       access_token:'this-token-must-not-be-exposed'
     });
   });
   const handler = createVercelHandler({db,auth,ownerEmail});
+  const linkCode = randomUUID();
 
   function session() {
     let cookie = '';
@@ -91,6 +104,19 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   const admin = await signIn(ownerEmail);
   const account = (await admin('state',undefined,200,{},true)).body.user;
   assert.equal(account.access,'admin');
+  await admin('people',{name:'Link member',email:'link-user@example.test',division:'EO'},201);
+  const linkRequest = await handler.fetch(new Request(base+'/events/api/otp-request',{
+    method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({email:'link-user@example.test'})
+  }));
+  const verifier = linkRequest.headers.get('Set-Cookie').split(';')[0];
+  const invalidLink = await handler.fetch(new Request(base+'/events/api/email-callback?code='+linkCode));
+  assert.equal(invalidLink.headers.get('Location'),'/events?login_error=1');
+  const callback = await handler.fetch(new Request(base+'/events/api/email-callback?code='+linkCode,{headers:{Cookie:verifier}}));
+  assert.equal(callback.status,303);
+  assert.equal(callback.headers.get('Location'),'/events');
+  const linkSession = callback.headers.getSetCookie().find(cookie => cookie.startsWith('__Host-focus_kit='));
+  const sessionResponse = await handler.fetch(new Request(base+'/events/api/session',{headers:{Cookie:linkSession.split(';')[0]}}));
+  assert.equal((await sessionResponse.json()).signedIn,true);
   const clients = {}, ids = {};
   for (const [name,division] of [['pm','EO'],['vpm','EO'],['pic','EO'],['member','LO'],['it','IT'],['outsider','Design']]) {
     const email = name+'@example.test';

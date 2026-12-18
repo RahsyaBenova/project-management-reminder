@@ -186,12 +186,13 @@ function loginPage() {
   if (authMode === 'setup-pending') return '<main class="card login stack"><h1>Setup required</h1><p>Create the first Admin account from the browser on the server computer.</p><button class="btn" data-action="retry-auth">Try again</button></main>';
   if (emailOtp) {
     const verifying = authMode === 'otp-verify';
-    return `<main class="card login stack"><span class="brandmark">${icon('sparkle',22)}</span><h1>${verifying ? 'Enter your sign-in code' : 'Sign in to Focus Event Kit'}</h1>
-      ${verifying ? `<p class="small">A code will arrive at ${html(otpEmail)} if this email has team access.</p>` : '<p class="small">Use the email address registered by your event team.</p>'}
+    return `<main class="card login stack"><span class="brandmark">${icon('sparkle',22)}</span><h1>${verifying ? 'Check your email' : 'Sign in to Focus Event Kit'}</h1>
+      ${new URLSearchParams(location.search).has('login_error') ? '<p class="small" role="alert">The sign-in link could not be used. Request a fresh link and open it in the same browser.</p>' : ''}
+      ${verifying ? `<p class="small">Check ${html(otpEmail)}. Open the sign-in link in this browser or enter a code if the email contains one.</p>` : '<p class="small">Use the email address registered by your event team.</p>'}
       ${modalForm(verifying ? 'otp-verify' : 'otp-request',verifying
         ? input('Sign-in code','code','','text','required inputmode="numeric" autocomplete="one-time-code" maxlength="10"')
           + saveButton('Sign in')
-        : input('Email','email',otpEmail,'email','required autocomplete="email"') + saveButton('Send sign-in code'))}
+        : input('Email','email',otpEmail,'email','required autocomplete="email"') + saveButton('Send sign-in email'))}
       ${verifying ? button('Use a different email','otp-reset') : ''}</main>`;
   }
   if (siteAuth) {
