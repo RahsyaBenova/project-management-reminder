@@ -1,0 +1,7 @@
+/data/
+/dist/
+/vercel-output/
+/.vercel/
+/node_modules/
+.env*
+!.env.example
