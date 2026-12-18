@@ -70,6 +70,18 @@ export function createVercelHandler({db,auth,ownerEmail,secure = true}) {
       const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.searchParams.get('kit_route') || '';
       const previous = readCookie(request,cookieName);
       const token = /^[0-9a-f]{64}$/.test(previous || '') ? previous : null;
+      if (request.method === 'POST' && path === 'email-password') {
+        const {email:input,password} = await authBody(request);
+        const email = emailValue(input);
+        if (typeof password !== 'string' || password.length < 1 || password.length > 256 || !await isRegistered(email)) {
+          fail(401,'Email or password is incorrect.');
+        }
+        const visitor = await auth.verifyPassword(email,password);
+        if (!visitor || visitor.email !== email || !uuid.test(visitor.subject)) fail(401,'Email or password is incorrect.');
+        const response = json({emailOtp:true,signedIn:true},200,await createSession(visitor,token));
+        response.headers.append('Set-Cookie',makeCookie(verifierName,'',0));
+        return response;
+      }
       if (request.method === 'POST' && path === 'otp-request') {
         const {email:input} = await authBody(request);
         const email = emailValue(input);
@@ -85,10 +97,10 @@ export function createVercelHandler({db,auth,ownerEmail,secure = true}) {
         const code = url.searchParams.get('code') || '';
         const verifier = readCookie(request,verifierName) || '';
         const redirect = new Headers({...headers,Location:'/events?login_error=1','Referrer-Policy':'no-referrer'});
-        redirect.append('Set-Cookie',makeCookie(verifierName,'',0));
         if (!uuid.test(code) || !/^[A-Za-z0-9_-]{43}$/.test(verifier)) return new Response(null,{status:303,headers:redirect});
         const visitor = await auth.exchangeLink(code,verifier);
         if (!visitor || !uuid.test(visitor.subject) || !await isRegistered(visitor.email)) return new Response(null,{status:303,headers:redirect});
+        redirect.append('Set-Cookie',makeCookie(verifierName,'',0));
         redirect.append('Set-Cookie',await createSession(visitor,token));
         redirect.set('Location','/events');
         return new Response(null,{status:303,headers:redirect});

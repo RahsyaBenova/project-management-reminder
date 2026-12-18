@@ -10,7 +10,7 @@ Focus Event Kit tersedia sebagai halaman `/events`. Setiap event memperoleh 18 S
 4. Aktifkan email login di Supabase Auth. Tambahkan URL `https://<domain-produksi>/events/api/email-callback` ke **Redirect URLs** agar tautan login kembali ke Events. Email berisi kode angka juga diterima jika template memakai `{{ .Token }}`. Konfigurasikan SMTP untuk mengirim email ke anggota tim. [Panduan URL redirect Supabase](https://supabase.com/docs/guides/auth/redirect-urls) · [Panduan SMTP Supabase](https://supabase.com/docs/guides/auth/auth-smtp)
 5. Buka `/events` dan masuk dengan email yang disetel di `FOCUS_OWNER_EMAIL`. Setelah alamat tersebut diverifikasi oleh Supabase Auth, aplikasi membuat akun Admin pertama. Daftarkan email anggota lewat **Events → Add person**, lalu pilih mereka saat membuat event. Aplikasi hanya mengirim kode login untuk email yang terdaftar.
 
-Repo ini belum memiliki sistem login sebelumnya. Route `/events` memakai kode email Supabase dan cookie sesi yang dikelola aplikasi. Jika website utama nantinya memakai sistem login bersama, adaptor autentikasi di backend perlu mengambil identitas terverifikasi dari sesi tersebut. Aturan assignment tetap berada di `event-service.mjs`.
+Repo ini belum memiliki sistem login sebelumnya. Route `/events` menerima kata sandi akun Focus Event Kit yang sudah disetel di Supabase Auth, tautan login, atau kode dari email. Aplikasi memakai cookie sesi dan hanya menerima alamat yang sudah diverifikasi dan terdaftar. Jika website utama nantinya memakai sistem login bersama, adaptor autentikasi di backend perlu mengambil identitas terverifikasi dari sesi tersebut. Aturan assignment tetap berada di `event-service.mjs`.
 
 ## Pengembangan dan pengujian
 

@@ -186,13 +186,17 @@ function loginPage() {
   if (authMode === 'setup-pending') return '<main class="card login stack"><h1>Setup required</h1><p>Create the first Admin account from the browser on the server computer.</p><button class="btn" data-action="retry-auth">Try again</button></main>';
   if (emailOtp) {
     const verifying = authMode === 'otp-verify';
+    const useEmailLink = authMode === 'otp-request';
+    const emailField = input('Email','email',otpEmail,'email','required autocomplete="email"');
     return `<main class="card login stack"><span class="brandmark">${icon('sparkle',22)}</span><h1>${verifying ? 'Check your email' : 'Sign in to Focus Event Kit'}</h1>
       ${new URLSearchParams(location.search).has('login_error') ? '<p class="small" role="alert">The sign-in link could not be used. Request a fresh link and open it in the same browser.</p>' : ''}
       ${verifying ? `<p class="small">Check ${html(otpEmail)}. Open the sign-in link in this browser or enter a code if the email contains one.</p>` : '<p class="small">Use the email address registered by your event team.</p>'}
-      ${modalForm(verifying ? 'otp-verify' : 'otp-request',verifying
+      ${modalForm(verifying ? 'otp-verify' : useEmailLink ? 'otp-request' : 'email-password',verifying
         ? input('Sign-in code','code','','text','required inputmode="numeric" autocomplete="one-time-code" maxlength="10"')
           + saveButton('Sign in')
-        : input('Email','email',otpEmail,'email','required autocomplete="email"') + saveButton('Send sign-in email'))}
+        : useEmailLink ? emailField + saveButton('Send sign-in email')
+        : emailField + input('Events account password','password','','password','required maxlength="256" autocomplete="current-password"') + saveButton('Sign in'))}
+      ${useEmailLink || verifying ? button('Use password instead','email-password-mode') : button('Send me a sign-in link','otp-request-mode')}
       ${verifying ? button('Use a different email','otp-reset') : ''}</main>`;
   }
   if (siteAuth) {
@@ -564,7 +568,7 @@ function handleSubmit(event) {
   data.delete('members');
   const values = Object.fromEntries(data);
   const {id,form:kind} = form.dataset;
-  if (['setup','login','password','otp-request','otp-verify'].includes(kind)) {submitAuth(form,kind,values); return;}
+  if (['setup','login','password','otp-request','otp-verify','email-password'].includes(kind)) {submitAuth(form,kind,values); return;}
   if (!current()) return;
   if (['chat','quick'].includes(kind)) {submitChat(values.message,kind === 'quick'); return;}
   const error = text => showError(form,text);
@@ -632,7 +636,12 @@ function handleClick(event) {
   if (!target) return;
   const {action,id} = target.dataset;
   if (action === 'retry-auth') {loadSession(); return;}
-  if (action === 'otp-reset') {otpEmail = ''; authMode = 'login'; render(); return;}
+  if (['otp-reset','otp-request-mode','email-password-mode'].includes(action)) {
+    if (action === 'otp-reset') otpEmail = '';
+    authMode = action === 'email-password-mode' ? 'login' : 'otp-request';
+    render();
+    return;
+  }
   if (action === 'logout') {submitAuth(app,'logout',{}); return;}
   if (!current()) return;
   switch (action) {

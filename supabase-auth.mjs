@@ -31,6 +31,10 @@ export function emailAuth(url,key,fetcher = fetch) {
       const visitor = verifiedVisitor(await post('verify',{email,token,type:'email'}));
       return visitor?.email === email ? visitor : null;
     },
+    async verifyPassword(email,password) {
+      const visitor = verifiedVisitor(await post('token?grant_type=password',{email,password}));
+      return visitor?.email === email ? visitor : null;
+    },
     async exchangeLink(code,verifier) {
       return verifiedVisitor(await post('token?grant_type=pkce',{auth_code:code,code_verifier:verifier}));
     }

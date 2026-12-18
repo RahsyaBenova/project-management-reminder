@@ -46,7 +46,9 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
       return Response.json({});
     }
     let email = values.email;
-    if (url.searchParams.get('grant_type') === 'pkce') {
+    if (url.searchParams.get('grant_type') === 'password') {
+      if (values.password !== 'test-only-password') return Response.json({}, {status:403});
+    } else if (url.searchParams.get('grant_type') === 'pkce') {
       email = 'link-user@example.test';
       const challenge = createHash('sha256').update(values.code_verifier).digest('base64url');
       if (values.auth_code !== linkCode || challenge !== challenges.get(email)) return Response.json({}, {status:403});
@@ -104,6 +106,11 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   const admin = await signIn(ownerEmail);
   const account = (await admin('state',undefined,200,{},true)).body.user;
   assert.equal(account.access,'admin');
+  const byPassword = session();
+  await byPassword('email-password',{email:'outsider@example.test',password:'test-only-password'},401);
+  await byPassword('email-password',{email:ownerEmail,password:'incorrect'},401);
+  await byPassword('email-password',{email:ownerEmail,password:'test-only-password'});
+  assert.equal((await byPassword('state')).body.user.id,account.id);
   await admin('people',{name:'Link member',email:'link-user@example.test',division:'EO'},201);
   const linkRequest = await handler.fetch(new Request(base+'/events/api/otp-request',{
     method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({email:'link-user@example.test'})
@@ -111,6 +118,7 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   const verifier = linkRequest.headers.get('Set-Cookie').split(';')[0];
   const invalidLink = await handler.fetch(new Request(base+'/events/api/email-callback?code='+linkCode));
   assert.equal(invalidLink.headers.get('Location'),'/events?login_error=1');
+  assert.equal(invalidLink.headers.has('Set-Cookie'),false);
   const callback = await handler.fetch(new Request(base+'/events/api/email-callback?code='+linkCode,{headers:{Cookie:verifier}}));
   assert.equal(callback.status,303);
   assert.equal(callback.headers.get('Location'),'/events');
