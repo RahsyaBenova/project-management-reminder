@@ -1,0 +1,13 @@
+create role focus_event_kit_backend nologin noinherit nosuperuser nocreatedb nocreaterole noreplication nobypassrls;
+grant usage on schema focus_event_kit to focus_event_kit_backend;
+grant select, insert on focus_event_kit.people to focus_event_kit_backend;
+grant update (subject) on focus_event_kit.people to focus_event_kit_backend;
+grant select, insert on focus_event_kit.events to focus_event_kit_backend;
+grant update (revision,state,reminder_date) on focus_event_kit.events to focus_event_kit_backend;
+grant select, insert on focus_event_kit.undo to focus_event_kit_backend;
+grant update (revision,before_state) on focus_event_kit.undo to focus_event_kit_backend;
+grant select, insert, delete on focus_event_kit.sessions to focus_event_kit_backend;
+create policy backend_people on focus_event_kit.people for all to focus_event_kit_backend using (true) with check (true);
+create policy backend_events on focus_event_kit.events for all to focus_event_kit_backend using (true) with check (true);
+create policy backend_undo on focus_event_kit.undo for all to focus_event_kit_backend using (true) with check (true);
+create policy backend_sessions on focus_event_kit.sessions for all to focus_event_kit_backend using (true) with check (true);
