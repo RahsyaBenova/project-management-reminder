@@ -22,6 +22,7 @@ let activeEventId = sessionStorage.getItem('focus-event-kit.active-event') || ''
 let currentId = '';
 let authMode = 'loading', stream = null, syncRequested = false, posting = false;
 let siteAuth = false, emailOtp = false, otpEmail = '', syncTimer = null, syncTag = '';
+let refreshing = false;
 const apiRoot = document.documentElement.dataset.apiRoot || '/api';
 const apiPath = path => apiRoot + path.slice('/api'.length);
 const usePolling = () => siteAuth || emailOtp;
@@ -84,7 +85,8 @@ function applyState(snapshot) {
 }
 async function refreshLive() {
   if (posting) {syncRequested = true; return;}
-  if (!current()) return;
+  if (!current() || refreshing) return;
+  refreshing = true;
   const request = ++stateRequest;
   const version = selectionVersion;
   try {
@@ -106,7 +108,7 @@ async function refreshLive() {
     if (previous !== state?.revision || previousEvents !== JSON.stringify(events) || previousPeople !== JSON.stringify(people)) redrawLive();
   } catch (error) {
     if (version === selectionVersion && [401,403].includes(error.status)) await loadSession();
-  }
+  } finally {refreshing = false;}
 }
 function listenForSync() {
   stream?.close();
