@@ -1,0 +1,18 @@
+{
+  "name": "focus-event-kit",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": "24.x"
+  },
+  "scripts": {
+    "build": "node build-vercel.mjs",
+    "test": "node --test server.test.mjs vercel.test.mjs"
+  },
+  "dependencies": {
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.3.15"
+  }
+}

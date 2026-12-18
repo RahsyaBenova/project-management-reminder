@@ -1,0 +1,105 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { createWorker, resolvePerson } from './sites-worker.mjs';
+import { fail } from './event-service.mjs';
+
+const prefix = '/events/api/';
+const sessionAge = 8*3600;
+const headers = {'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
+const hash = token => createHash('sha256').update(token).digest('hex');
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const json = (value,status = 200,cookie = null) =>
+  Response.json(value,{status,headers:{...headers,...(cookie ? {'Set-Cookie':cookie} : {})}});
+const first = (db,sql,...values) => db.prepare(sql).bind(...values).first();
+const run = (db,sql,...values) => db.prepare(sql).bind(...values).run();
+const emailValue = value => {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400,'Enter a valid email address.');
+  return email;
+};
+
+async function authBody(request) {
+  if (request.headers.get('Origin') !== new URL(request.url).origin ||
+    request.headers.get('Content-Type')?.split(';')[0].trim() !== 'application/json') fail(403,'Use the app to submit this request.');
+  const reader = request.body?.getReader();
+  if (!reader) fail(400,'Invalid sign-in request.');
+  const decoder = new TextDecoder();
+  let size = 0, input = '';
+  for (;;) {
+    const {done,value} = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > 4096) {await reader.cancel(); fail(413,'Request is too large.');}
+    input += decoder.decode(value,{stream:true});
+  }
+  let body;
+  try {body = JSON.parse(input + decoder.decode());} catch {fail(400,'Invalid sign-in request.');}
+  if (!body || typeof body !== 'object' || Array.isArray(body)) fail(400,'Invalid sign-in request.');
+  return body;
+}
+
+export function createVercelHandler({db,auth,ownerEmail,secure = true}) {
+  const owner = ownerEmail ? emailValue(ownerEmail) : '';
+  const cookieName = secure ? '__Host-focus_kit' : 'focus_kit';
+  const cookie = (value,age) => `${cookieName}=${value}; Path=/; Max-Age=${age}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+  const readToken = request => {
+    const candidate = request.headers.get('Cookie')?.split(/;\s*/).find(part => part.startsWith(cookieName+'='))?.slice(cookieName.length+1);
+    return candidate && /^[0-9a-f]{64}$/.test(candidate) ? candidate : null;
+  };
+  const session = token => token
+    ? first(db,`select people.* from sessions join people on people.id=sessions.person_id
+        where token_hash=? and expires_at>now() and people.subject=sessions.auth_subject`,hash(token))
+    : null;
+  const dropSession = token => token && run(db,'delete from sessions where token_hash=?',hash(token));
+  const isRegistered = async email => email === owner || Boolean(await first(db,'select id from people where email=?',email));
+
+  return {async fetch(request) {
+    try {
+      const url = new URL(request.url);
+      const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.searchParams.get('kit_route') || '';
+      const token = readToken(request);
+      if (request.method === 'POST' && path === 'otp-request') {
+        const {email:input} = await authBody(request);
+        const email = emailValue(input);
+        if (await isRegistered(email)) await auth.requestCode(email);
+        return json({otpSent:true});
+      }
+      if (request.method === 'POST' && path === 'otp-verify') {
+        const {email:input,code} = await authBody(request);
+        const email = emailValue(input);
+        if (!await isRegistered(email) || typeof code !== 'string' || !/^\d{6,10}$/.test(code)) fail(401,'The code is invalid or expired.');
+        const visitor = await auth.verifyCode(email,code);
+        if (!visitor || visitor.email !== email || !uuid.test(visitor.subject)) fail(401,'The code is invalid or expired.');
+        const person = await resolvePerson(db,visitor,owner);
+        if (!person) fail(403,'Ask an Admin to check your team access.');
+        const next = randomBytes(32).toString('hex');
+        await dropSession(token);
+        await db.batch([
+          db.prepare('delete from sessions where expires_at<=now()').bind(),
+          db.prepare('insert into sessions(token_hash,person_id,auth_subject,expires_at) values(?,?,?,?)')
+            .bind(hash(next),person.id,visitor.subject,new Date(Date.now()+sessionAge*1000).toISOString())
+        ]);
+        return json({emailOtp:true,signedIn:true},200,cookie(next,sessionAge));
+      }
+      if (request.method === 'POST' && path === 'logout') {
+        await authBody(request);
+        await dropSession(token);
+        return json({emailOtp:true,signedIn:false},200,cookie('',0));
+      }
+      const actor = await session(token);
+      if (request.method === 'GET' && path === 'session') return json({emailOtp:true,signedIn:Boolean(actor)});
+      if (!actor) fail(401,'Sign in to continue.');
+      if (!/^(?:state|events|people|import|events\/[0-9a-f-]+\/command)$/.test(path)) fail(404,'Page unavailable.');
+      if (path.endsWith('/command') && !uuid.test(path.split('/')[1])) fail(404,'Event unavailable.');
+      const event = url.searchParams.get('event');
+      if (event && !uuid.test(event)) url.searchParams.delete('event');
+      url.pathname = '/api/' + path;
+      url.searchParams.delete('kit_route');
+      // This host only accepts identities from its own opaque session cookie.
+      const worker = createWorker({}, {authenticate:() => actor});
+      return await worker.fetch(new Request(url,request),{DB:db});
+    } catch (error) {
+      if (!error.status) console.error(error.code || error.name);
+      return json({error:error.status ? error.message : 'The event service is unavailable.'},error.status || 500);
+    }
+  }};
+}

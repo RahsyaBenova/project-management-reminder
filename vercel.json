@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "npm run build",
+  "outputDirectory": "vercel-output",
+  "trailingSlash": false,
+  "redirects": [
+    {"source": "/", "destination": "/events", "permanent": false}
+  ],
+  "rewrites": [
+    {"source": "/events", "destination": "/events/index.html"},
+    {"source": "/events/api/:path*", "destination": "/api/event-kit?kit_route=:path*"}
+  ],
+  "headers": [
+    {
+      "source": "/events",
+      "headers": [
+        {"key": "Content-Security-Policy", "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"},
+        {"key": "Referrer-Policy", "value": "same-origin"},
+        {"key": "X-Content-Type-Options", "value": "nosniff"}
+      ]
+    }
+  ]
+}

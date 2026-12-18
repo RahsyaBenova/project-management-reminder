@@ -1,0 +1,136 @@
+import { readFile } from 'node:fs/promises';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { test } from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import { postgresStore } from './postgres-store.mjs';
+import { emailAuth } from './supabase-auth.mjs';
+import { createVercelHandler } from './vercel-handler.mjs';
+
+const base = 'https://main.example.test';
+const otp = '123456';
+
+test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignment rules', async t => {
+  const sql = new PGlite();
+  t.after(() => sql.close());
+  await sql.exec(`
+    create role anon;
+    create role authenticated;
+    create role service_role;
+    create schema auth;
+    create table auth.users(id uuid primary key);
+  `);
+  await sql.exec(await readFile(new URL('./supabase/migrations/20261218134251_focus_event_kit.sql',import.meta.url),'utf8'));
+  const pool = {connect:async () => ({query:async (statement,values) => {
+    const result = await sql.query(statement,values);
+    return {...result,rowCount:result.affectedRows || 0};
+  },release(){}})};
+  const db = postgresStore(pool);
+  const people = new Map();
+  const mail = [];
+  const ownerEmail = 'owner@example.test';
+  const auth = emailAuth('https://test-project.supabase.co','publishable-test-key',async (url,options) => {
+    const values = JSON.parse(options.body);
+    assert.equal(options.headers.apikey,'publishable-test-key');
+    if (url.pathname.endsWith('/otp')) {
+      mail.push(values.email);
+      if (!people.has(values.email)) {
+        const id = randomUUID();
+        await sql.query('insert into auth.users(id) values($1)',[id]);
+        people.set(values.email,id);
+      }
+      return Response.json({});
+    }
+    assert.equal(values.type,'email');
+    const id = people.get(values.email);
+    if (!id || values.token !== otp) return Response.json({}, {status:403});
+    return Response.json({
+      user:{id,email:values.email,email_confirmed_at:new Date().toISOString()},
+      access_token:'this-token-must-not-be-exposed'
+    });
+  });
+  const handler = createVercelHandler({db,auth,ownerEmail});
+
+  function session() {
+    let cookie = '';
+    return async (path,data,status = 200,extra = {},rewritten = false) => {
+      const url = new URL(rewritten ? '/api/event-kit' : '/events/api/' + path,base);
+      if (rewritten) url.searchParams.set('kit_route',path);
+      const headers = {cookie,...extra};
+      if (data !== undefined) {
+        headers.Origin ??= base;
+        headers['Content-Type'] = 'application/json';
+      }
+      const response = await handler.fetch(new Request(url,{method:data === undefined ? 'GET' : 'POST',headers,body:JSON.stringify(data)}));
+      const content = response.status === 304 ? null : await response.json();
+      assert.equal(response.status,status,JSON.stringify(content));
+      const newCookie = response.headers.get('Set-Cookie');
+      if (newCookie) {
+        assert.match(newCookie,/HttpOnly; SameSite=Lax; Secure/);
+        cookie = newCookie.split(';')[0];
+      }
+      return {body:content,etag:response.headers.get('ETag')};
+    };
+  }
+
+  const outsider = session();
+  await outsider('otp-request',{email:'outside@example.test'});
+  assert.deepEqual(mail,[]);
+  await outsider('state',undefined,401,{
+    'oai-authenticated-user-id':randomUUID(),'oai-authenticated-user-email':ownerEmail
+  },true);
+  await outsider('otp-request',{email:ownerEmail},403,{Origin:'https://other.example.test'});
+  await outsider('otp-verify',{email:ownerEmail,code:otp},401);
+
+  const signIn = async email => {
+    const client = session();
+    await client('otp-request',{email},200,{},true);
+    assert.deepEqual((await client('otp-verify',{email,code:otp})).body,{emailOtp:true,signedIn:true});
+    return client;
+  };
+  const admin = await signIn(ownerEmail);
+  const account = (await admin('state',undefined,200,{},true)).body.user;
+  assert.equal(account.access,'admin');
+  const clients = {}, ids = {};
+  for (const [name,division] of [['pm','EO'],['vpm','EO'],['pic','EO'],['member','LO'],['it','IT'],['outsider','Design']]) {
+    const email = name+'@example.test';
+    await admin('people',{name,email,division},201);
+    clients[name] = await signIn(email);
+    ids[name] = (await clients[name]('state')).body.user.id;
+  }
+
+  const {body:created} = await admin('events',{
+    name:'Forum',date:'2027-03-01',pm:ids.pm,vpm:ids.vpm,members:[ids.pic,ids.member]
+  },201);
+  assert.equal(created.state.tasks.length,18);
+  assert.equal((await clients.outsider('state')).body.state,null);
+  const task = created.state.tasks[0];
+  const action = 'events/' + created.activeEventId + '/command';
+  const assignment = {
+    action:'assignment',revision:created.state.revision,
+    data:{id:task.id,assignee:ids.pic,members:[ids.member],start:'',due:''}
+  };
+  await clients.outsider(action,assignment,404);
+  await clients.member(action,assignment,403);
+  await clients.pic(action,{action:'focus',data:{message:'Assign Lead event operations to pic due tomorrow'}},403);
+  for (const client of [clients.pm,clients.vpm,clients.it,admin]) {
+    const revision = (await client('state')).body.state.revision;
+    await client(action,{...assignment,revision});
+  }
+  const member = await clients.member('state');
+  assert.equal(member.body.state.tasks[0].assignee,ids.pic);
+  assert.ok(member.body.state.tasks[0].members.includes(ids.member));
+  assert.ok(member.body.state.notifications.some(notice => notice.kind === 'Assignment'));
+  assert.ok(member.body.state.notifications.every(notice => notice.user === ids.member));
+  await clients.member('state',undefined,304,{'If-None-Match':member.etag});
+  await clients.member(action,{action:'step',data:{id:task.id,step:task.steps[0].id,done:true}});
+  assert.equal((await clients.vpm('state')).body.state.tasks[0].steps[0].done,true);
+  await clients.pic(action,{action:'status',data:{id:task.id,status:'Done'}});
+  assert.equal((await clients.pm('state')).body.state.tasks[0].status,'Done');
+  await admin(action,assignment,409);
+  await clients.member('logout',{});
+  await clients.member('state',undefined,401);
+  await sql.query('delete from auth.users where id=$1',[people.get('pic@example.test')]);
+  await clients.pic('state',undefined,401);
+  assert.equal((await sql.query("select has_schema_privilege('anon','focus_event_kit','usage') as can_read")).rows[0].can_read,false);
+});
