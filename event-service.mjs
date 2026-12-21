@@ -159,12 +159,37 @@ function saveRecord(collection,id,values) {
   if (id) Object.assign(find(collection,id),values);
   else collection.push({id:randomUUID(),...values});
 }
+function bulkCommand(state, actor, people, data) {
+  const action = pick(data.operation,['assignment','remind','status']);
+  if (action !== 'status') requireAccess(canAssign(state.event,actor));
+  const ids = [...new Set(textList(data.ids,100,80))];
+  if (!ids.length) fail(400,'Select at least one task.');
+  const tasks = ids.map(id => find(state.tasks,id));
+  if (action === 'status') requireAccess(tasks.every(task => canWork(state.event,task,actor)));
+  if (action === 'remind' && tasks.some(task => !participants(task).length)) {
+    fail(400,'Each task needs a PIC or a member to receive a reminder.');
+  }
+  if (action === 'assignment') clean(data.assignee,80,true);
+  for (const task of tasks) {
+    const values = {id:task.id,status:data.status};
+    if (action === 'assignment') {
+      Object.assign(values,{
+        assignee:data.assignee, members:data.members ?? task.members,
+        start:task.start, due:task.due
+      });
+    }
+    command(state,actor,people,action,values);
+  }
+  const label = {assignment:'Assignment saved',remind:'Reminders sent',status:'Status saved'}[action];
+  return `${label} for ${tasks.length} task${tasks.length === 1 ? '' : 's'}.`;
+}
 export function command(state, actor, people, action, data) {
   const isLead = lead(state.event,actor);
   const mayAssign = canAssign(state.event,actor);
   const task = () => find(state.tasks,data.id);
   const writableTask = () => {const entry = task(); requireAccess(canWork(state.event,entry,actor)); return entry;};
   switch (action) {
+    case 'bulk': return bulkCommand(state,actor,people,data);
     case 'assignment': {
       requireAccess(mayAssign);
       const entry = task();

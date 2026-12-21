@@ -1,7 +1,7 @@
 // The Sites build inlines the shared event service, template, and browser assets.
 import { canAssign, canOpen, command, deadlineNotices, divisions, eventDetails, fail, importEvent, newEvent, support, template } from './event-service.mjs';
 
-const changeNeedsRevision = new Set(['assignment','team-save','slot-save','item-save','budget-save','rule-list']);
+const changeNeedsRevision = new Set(['bulk','assignment','team-save','slot-save','item-save','budget-save','rule-list']);
 const contentHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 const json = (data,status = 200) => Response.json(data,{status,headers:contentHeaders});
 const personView = ({id,name,email,division,access}) => ({id,name,email,division,access,role:division,color:'green'});
@@ -130,7 +130,8 @@ async function eventCommand(db,id,actor,input) {
     const before = JSON.stringify(entry);
     notice = command(entry,actor,people,input.action,input.data);
     if (before === JSON.stringify(entry)) return json({...await snapshot(db,actor,id),notice,undoable});
-    if (input.action === 'assignment' || input.action === 'task-new' || input.action === 'focus') deadlineNotices(entry);
+    if (input.action === 'assignment' || input.action === 'task-new' || input.action === 'focus' ||
+        (input.action === 'bulk' && input.data.operation === 'assignment')) deadlineNotices(entry);
     entry.revision = uuid();
     const update = statements(db,'UPDATE events SET revision=?,state=? WHERE id=? AND revision=?',
       entry.revision,JSON.stringify(entry),id,previousRevision);

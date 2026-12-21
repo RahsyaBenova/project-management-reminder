@@ -28,6 +28,7 @@ const apiPath = path => apiRoot + path.slice('/api'.length);
 const usePolling = () => siteAuth || emailOtp;
 let tab = 'Today', divisionFilter = 'All', todayFilter = '', kitTab = 'Items', sopOnly = false, modal = null, sequence = null, toastTimer;
 let selectionVersion = 0, stateRequest = 0;
+let bulkSelection = null;
 const dateKey = (offset = 0) => {
   const d = new Date(); d.setDate(d.getDate() + offset);
   return [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
@@ -80,7 +81,7 @@ function applyState(snapshot) {
   activeEventId = snapshot.activeEventId;
   state = snapshot.state;
   sessionStorage.setItem('focus-event-kit.active-event',activeEventId);
-  if (changedEvent) closeModal();
+  if (changedEvent) {bulkSelection = null; closeModal();}
   deliverBrowserReminders();
 }
 async function refreshLive() {
@@ -223,7 +224,10 @@ function taskRow(task, today = false) {
   const memberCount = (task.members || []).length;
   const overdue = dueBucket(task) === 'Overdue';
   const statusTone = {'Done':'green','In Progress':'amber'}[task.status] || '';
-  return `<article class="task"><span class="task-symbol avatar ${tone}">${icon(task.status === 'Done' ? 'check' : task.division === 'Logistic' ? 'box' : task.division === 'LO' ? 'target' : 'list',17)}</span><div>${button(`${html(task.title)}${hasUnread ? ' <span class="flag" aria-label="Unread update"></span>' : ''}`,'task',{className:'task-title',id:task.id})}<div class="meta">${task.sop ? tag('SOP ' + task.sop,'green') : ''}${tag(task.division)}${today ? '' : `<span>${who ? 'PIC · ' + html(who.name) : 'No PIC'}${memberCount ? ' · ' + memberCount + ' member' + (memberCount === 1 ? '' : 's') : ''}</span>`}<span class="row ${overdue ? 'danger' : ''}">${icon('calendar',12)} ${html(overdue ? `${dateText(task.due)} · Overdue` : dueLabel(task))}</span>${tag(task.status,statusTone)}${task.steps.length ? `<span>${completion(task)}/${task.steps.length} steps</span>` : ''}</div></div><div class="task-actions row wrap">${button(today || task.sop ? 'Open SOP' : 'Open task','task',{id:task.id}) + (!today && canAssign() && task.sop ? button('Assign','assignment',{id:task.id,label:'Assign SOP ' + task.sop}) : '')}${today ? button('Post Update','task-update',{id:task.id,className:'btn soft'}) : ''}</div></article>`;
+  const selector = !today && bulkSelection && (canAssign() || canWork(task))
+    ? `<label class="task-symbol check-row"><input type="checkbox" data-change="bulk-task" data-id="${html(task.id)}" aria-label="Select ${html(task.title)}" ${bulkSelection.has(task.id) ? 'checked' : ''}></label>`
+    : `<span class="task-symbol avatar ${tone}">${icon(task.status === 'Done' ? 'check' : task.division === 'Logistic' ? 'box' : task.division === 'LO' ? 'target' : 'list',17)}</span>`;
+  return `<article class="task">${selector}<div>${button(`${html(task.title)}${hasUnread ? ' <span class="flag" aria-label="Unread update"></span>' : ''}`,'task',{className:'task-title',id:task.id})}<div class="meta">${task.sop ? tag('SOP ' + task.sop,'green') : ''}${tag(task.division)}${today ? '' : `<span>${who ? 'PIC · ' + html(who.name) : 'No PIC'}${memberCount ? ' · ' + memberCount + ' member' + (memberCount === 1 ? '' : 's') : ''}</span>`}<span class="row ${overdue ? 'danger' : ''}">${icon('calendar',12)} ${html(overdue ? `${dateText(task.due)} · Overdue` : dueLabel(task))}</span>${tag(task.status,statusTone)}${task.steps.length ? `<span>${completion(task)}/${task.steps.length} steps</span>` : ''}</div></div><div class="task-actions row wrap">${button(today || task.sop ? 'Open SOP' : 'Open task','task',{id:task.id}) + (!today && canAssign() && task.sop ? button('Assign','assignment',{id:task.id,label:'Assign SOP ' + task.sop}) : '')}${today ? button('Post Update','task-update',{id:task.id,className:'btn soft'}) : ''}</div></article>`;
 }
 function recentActivity() {
   const list = state.tasks.filter(canWork).flatMap(task => task.updates.map(update => ({task,update}))).sort((a,b) => b.update.at.localeCompare(a.update.at)).slice(0,3);
@@ -240,16 +244,42 @@ function todayPage() {
   return `<div class="layout"><div class="left"><section class="hero" aria-labelledby="greeting"><div class="hero-content"><p class="eyebrow">${icon('calendar',13)}${html(dateText(dateKey(),{weekday:'long',month:'long',day:'numeric'}))}</p><h1 id="greeting">${greeting}, ${html(current().name.split(' ')[0])}.</h1><p>${listed.length ? `${listed.length} ${listed.length === 1 ? 'task needs' : 'tasks need'} your attention today.` : 'You’re all caught up on assigned tasks.'}</p>${button(`One by one ${icon('arrow',14)}`,'sequence',{className:'btn primary',disabled:!listed.length})}</div><div class="hero-art" aria-hidden="true"><span class="orbit"></span><span class="orbit two"></span><span class="orbit three"></span><span class="art-core">${icon('sparkle',37)}</span><span class="art-star a">${icon('sparkle',23)}</span><span class="art-star b">${icon('sparkle',16)}</span><span class="art-dot"></span></div></section><div class="summary" aria-label="My task summary">${[['Due Soon','clock','amber'],['Overdue','alert','red'],['Done','check','green']].map(([name,glyph,tone]) => `<button type="button" class="card stat ${todayFilter === name ? 'selected' : ''}" data-action="today-filter" data-id="${name}" aria-pressed="${todayFilter === name}"><span class="stat-icon ${tone}">${icon(glyph,17)}</span><span><strong>${mine.filter(task => dueBucket(task) === name).length}</strong><span>${name}</span></span></button>`).join('')}</div><section class="stack" aria-labelledby="my-tasks"><div class="section-head"><div><h2 id="my-tasks">${todayFilter ? html(todayFilter) : 'My tasks'}</h2><p>${todayFilter ? `${visible.length} matching ${visible.length === 1 ? 'task' : 'tasks'}` : 'Your assigned work and next steps'}</p></div>${todayFilter ? button('Clear filter','today-filter',{id:todayFilter,className:'text-button'}) : button(`View all tasks ${icon('arrow',13)}`,'nav',{id:'Tasks',className:'text-button row'})}</div><div class="card task-list">${visible.length ? visible.map(task => taskRow(task,true)).join('') : empty('No tasks to show here.')}</div></section><div class="quick-anchor">${sendQuick('quick','Type a quick update or task…',canAssign())}</div></div><aside class="right" aria-label="Event overview"><section class="card event-card"><div class="section-head"><h2 class="panel-title">Event overview</h2>${canAssign() ? button('','team',{className:'icon-button',icon:'edit',label:'Edit event team'}) : ''}</div><div><p class="event-title">${html(state.event.name)}</p><p class="subline row" style="margin-top:7px">${icon('calendar',14)} ${html(dateText(state.event.date,{month:'long',day:'numeric',year:'numeric'}))}</p><p class="fine" style="margin-top:7px">PM · ${html(user(state.event.pm)?.name)} &nbsp; VPM · ${html(user(state.event.vpm)?.name)}</p></div><div class="rule stack" style="gap:8px"><div class="row between small"><span class="strong">Team progress</span><span class="muted">${eventDone}/${state.tasks.length} done</span></div>${progress(eventDone,state.tasks.length)}</div></section><section class="card"><h2 class="panel-title">Recent activity</h2><div class="activity-list">${recentActivity()}</div></section><section class="card focus-tip"><div class="row">${icon('sparkle',18)} <h2 class="panel-title">Ask Focus</h2></div><p>Find your next task or share an update with the team.</p>${button(`Open Focus ${icon('arrow',13)}`,'nav',{id:'Focus',className:'text-button row'})}</section></aside></div>`;
 }
 const intro = (title,detail,actions = '') => `<div class="section-head page-intro"><div><h1>${title}</h1><p>${detail}</p></div>${actions ? `<div class="row wrap">${actions}</div>` : ''}</div>`;
+function visibleTasks() {
+  return state.tasks.filter(task => sopOnly ? task.sop : divisionFilter === 'All' || task.division === divisionFilter);
+}
+function bulkTasks() {
+  return visibleTasks().filter(task => canAssign() || canWork(task));
+}
+function bulkToolbar() {
+  const eligible = bulkTasks();
+  const selected = eligible.filter(task => bulkSelection.has(task.id));
+  const count = selected.length;
+  const all = count > 0 && count === eligible.length;
+  const actions = [];
+  if (canAssign()) {
+    actions.push(button('Assign','bulk',{id:'assignment',disabled:!count,className:'btn primary'}));
+    actions.push(button('Remind','bulk',{id:'remind',disabled:!count || selected.some(task => !participants(task).length)}));
+  }
+  if (eligible.some(canWork)) actions.push(button('Set status','bulk',{id:'status',disabled:!count || !selected.every(canWork)}));
+  return `<div class="row between wrap">
+    <div class="row wrap"><strong aria-live="polite">${count} selected</strong>
+    ${button(all ? 'Clear selection' : 'Select all','bulk-all',{className:'text-button',disabled:!eligible.length || eligible.length > 100})}</div>
+    <div class="row wrap">${actions.join('')}${button('Cancel','bulk-cancel')}</div>
+  </div>${eligible.length > 100 ? '<p class="fine">Select up to 100 tasks at a time.</p>' : ''}`;
+}
 function tasksPage() {
   const sopTasks = state.tasks.filter(task => task.sop);
-  const tasks = state.tasks.filter(task => sopOnly ? task.sop : divisionFilter === 'All' || task.division === divisionFilter)
+  const tasks = visibleTasks()
     .sort((a,b) => sopOnly ? a.sop.localeCompare(b.sop) : Number(b.division === current().division) - Number(a.division === current().division) || urgentFirst(a,b));
-  const actions = canAssign() ? button('Export CSV','export',{icon:'download'}) + button('Add task','add-task',{icon:'plus',className:'btn primary'}) : '';
+  const manage = canAssign() ? button('Export CSV','export',{icon:'download'}) + button('Add task','add-task',{icon:'plus',className:'btn primary'}) : '';
+  const selectTasks = canAssign() || tasks.some(canWork) ? button('Bulk actions','bulk-start',{icon:'list'}) : '';
+  const actions = bulkSelection ? '' : selectTasks + manage;
   const divisionFilters = sopOnly ? '' : `<div class="pills" aria-label="Filter tasks by division">${['All',...divisions].map(name => `<button type="button" class="pill ${divisionFilter === name ? 'active' : ''} ${current().division === name ? 'mine' : ''}" data-action="division" data-id="${html(name)}" aria-pressed="${divisionFilter === name}">${html(name)}</button>`).join('')}</div>`;
   return `<section class="page">${intro('Tasks','Track assignments and SOP progress for this event.',actions)}
     <section class="card pad sop-summary row between wrap"><div><h2 class="panel-title">Event Organizer SOP</h2><p class="fine">${sopTasks.filter(task => task.assignee).length}/${sopTasks.length} have a PIC · ${sopTasks.filter(task => task.status === 'Done').length} done</p></div>
     <div class="row wrap"><button type="button" class="btn ${sopOnly ? 'primary' : 'soft'}" data-action="sop-filter" aria-pressed="${sopOnly}">${sopOnly ? 'Show all tasks' : 'Show event SOP'}</button>${button('View template','sop-template')}</div></section>
-    ${divisionFilters}<div class="card task-list">${tasks.length ? tasks.map(task => taskRow(task)).join('') : empty('No tasks in this division yet.')}</div></section>`;
+    ${divisionFilters}${bulkSelection ? `<section class="card pad" id="bulk-toolbar">${bulkToolbar()}</section>` : ''}
+    <div class="card task-list">${tasks.length ? tasks.map(task => taskRow(task)).join('') : empty('No tasks in this division yet.')}</div></section>`;
 }
 function duration(start,end) {
   if (!start || !end) return 0;
@@ -329,7 +359,7 @@ function renderModal(reset = false) {
     'edit-slot':slotEditor,'edit-item':itemEditor,'edit-budget':budgetEditor,'task-picker':taskPicker,
     'copy-text':copyText,events:eventsDrawer,'new-event':() => eventEditor(true),
     team:() => eventEditor(false),assignment:assignmentEditor,'sop-template':templateDrawer,people:personEditor,'import-event':importEditor,
-    'setsail-draft':ticketDraft
+    'setsail-draft':ticketDraft,bulk:bulkEditor
   };
   const [title,body] = renderers[modal.type](modal.id);
   dialog.innerHTML = `<header class="dialog-head"><h2 id="drawer-title">${html(title)}</h2>${button('','close',{className:'icon-button',icon:'close',size:20,label:'Close drawer'})}</header><div class="dialog-body">${body}</div>`;
@@ -427,6 +457,25 @@ function eventEditor(creating) {
     <div class="form-grid">${select('Project Manager (PM)','pm',optionList(leads,event.pm),'required')}${select('Vice Project Manager (VPM)','vpm',optionList(leads,event.vpm),'required')}</div>
     ${roster(people,event.team,'Event team')}${saveButton(creating ? 'Create event' : 'Save event')}`)];
 }
+function bulkEditor(operation) {
+  const tasks = bulkTasks().filter(task => bulkSelection.has(task.id));
+  const label = {assignment:'Assign',status:'Set status for',remind:'Send reminders for'}[operation];
+  const title = `${label} ${tasks.length} task${tasks.length === 1 ? '' : 's'}`;
+  const summary = `<details><summary>Review selection</summary><ul>${tasks.map(task => `<li>${html(task.title)}</li>`).join('')}</ul></details>`;
+  let fields;
+  if (operation === 'assignment') {
+    fields = select('New PIC','assignee',accountOptions(''),'required') +
+      '<p class="fine">Each task keeps its dates and members unless you replace the member list.</p>' +
+      check('Replace members on every selected task','replace',false) +
+      `<div hidden data-bulk-members>${roster(teamPeople(),[],'New members (leave empty to clear)')}</div>`;
+  } else if (operation === 'status') {
+    fields = select('New status','status',optionList([['','Choose a status'],...statusOptions],''),'required');
+  } else {
+    fields = '<p class="small">Each PIC and assigned member receives one in-app reminder per selected task.</p>';
+  }
+  const ids = tasks.map(task => `<input type="hidden" name="ids" value="${html(task.id)}">`).join('');
+  return [title,modalForm('bulk',summary + fields + ids + saveButton(title),operation)];
+}
 function assignmentEditor(id) {
   const task = taskBy(id);
   if (!task || !canAssign()) return ['Assignment unavailable',''];
@@ -486,11 +535,13 @@ async function switchEvent(id) {
   }
 }
 function showPage(destination) {
+  bulkSelection = null;
   closeModal();
   tab = destination; divisionFilter = 'All'; todayFilter = ''; kitTab = 'Items'; sopOnly = destination === 'Tasks';
   render(); window.scrollTo(0,0);
 }
 async function loadSession(session) {
+  bulkSelection = null;
   stream?.close();
   stream = null;
   clearInterval(syncTimer);
@@ -629,6 +680,12 @@ function handleSubmit(event) {
   const finish = () => {closeModal(); render();};
   const revision = modal?.revision ?? state?.revision;
   switch (kind) {
+    case 'bulk': {
+      const payload = {operation:id,ids:data.getAll('ids'),assignee:values.assignee,status:values.status};
+      if (values.replace) payload.members = members;
+      change('bulk',payload,() => {bulkSelection = null; finish();},error,revision);
+      break;
+    }
     case 'update':
     case 'quick-update':
       change('update',{...values,id:id || values.task},() => {
@@ -662,6 +719,7 @@ function handleSubmit(event) {
 }
 function goTo(name) {
   if (!Object.hasOwn(pages,name)) return;
+  bulkSelection = null;
   tab = name; closeModal(); render(); window.scrollTo(0,0);
   app.querySelector('#main')?.focus({preventScroll:true});
 }
@@ -695,9 +753,18 @@ function handleClick(event) {
     case 'team': case 'assignment': case 'add-task': case 'setsail-draft':
       if (state && canAssign()) openModal(action,id); break;
     case 'open-event': switchEvent(id); break;
-    case 'sop-filter': sopOnly = !sopOnly; divisionFilter = 'All'; render(); break;
+    case 'bulk-start': bulkSelection = new Set(); render(); break;
+    case 'bulk-cancel': bulkSelection = null; render(); break;
+    case 'bulk-all': {
+      const eligible = bulkTasks();
+      bulkSelection = eligible.every(task => bulkSelection.has(task.id)) ? new Set() : new Set(eligible.map(task => task.id));
+      render();
+      break;
+    }
+    case 'bulk': if (bulkSelection?.size) openModal('bulk',id); break;
+    case 'sop-filter': bulkSelection?.clear(); sopOnly = !sopOnly; divisionFilter = 'All'; render(); break;
     case 'today-filter': todayFilter = todayFilter === id ? '' : id; render(); break;
-    case 'division': divisionFilter = id; render(); break;
+    case 'division': bulkSelection?.clear(); divisionFilter = id; render(); break;
     case 'kit': kitTab = id; render(); break;
     case 'task': case 'task-update': sequence = null; openTask(id,action === 'task-update' ? 'textarea[name="message"]' : ''); break;
     case 'sequence': sequence = assigned().filter(task => task.status !== 'Done').sort(urgentFirst).map(task => task.id); if (sequence.length) openTask(sequence[0]); break;
@@ -747,8 +814,23 @@ async function browserSetting(enabled) {
 }
 function handleChange(event) {
   const field = event.target;
+  if (field.name === 'replace' && field.form?.dataset.form === 'bulk') {
+    field.form.querySelector('[data-bulk-members]').hidden = !field.checked;
+    return;
+  }
   const {change:kind,id} = field.dataset;
   if (!current() || !kind) return;
+  if (kind === 'bulk-task' && bulkSelection) {
+    if (field.checked && bulkSelection.size >= 100) {
+      field.checked = false;
+      message('Select up to 100 tasks at a time.');
+      return;
+    }
+    if (field.checked) bulkSelection.add(id);
+    else bulkSelection.delete(id);
+    document.getElementById('bulk-toolbar').innerHTML = bulkToolbar();
+    return;
+  }
   if (kind === 'browser') {browserSetting(field.checked); return;}
   if (kind === 'status') {setStatus(id,field.value); return;}
   if (kind === 'step' && modal?.type === 'task' && taskBy(modal.id) && canWork(taskBy(modal.id))) {

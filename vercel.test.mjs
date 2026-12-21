@@ -185,6 +185,38 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   assert.equal(updated.assignee,ids.pm);
   assert.equal(updated.status,'Done');
   assert.ok(updated.updates.some(item => item.text === 'Venue confirmed'));
+  const bulkIds = created.state.tasks.slice(4,6).map(task => task.id);
+  const bulk = async (client,operation,options = {},expected = 200) => {
+    const revision = (await client('state')).body.state.revision;
+    const {body} = await client(action,{action:'bulk',revision,data:{ids:bulkIds,operation,...options}},expected);
+    return body.state;
+  };
+  const batch = {assignee:ids.pm,members:[ids.member]};
+  await bulk(clients.member,'assignment',batch,403);
+  await bulk(clients.pm,'assignment',batch,403);
+  await bulk(clients.member,'remind',{},403);
+  await bulk(admin,'team-save',{},400);
+  await bulk(admin,'assignment',{...batch,ids:[]},400);
+  await bulk(admin,'assignment',{...batch,ids:[bulkIds[0],randomUUID()]},404);
+  await bulk(admin,'assignment',{...batch,members:[ids.outsider]},400);
+  assert.equal((await admin('state')).body.state.tasks[4].assignee,'');
+  for (const [client,assignee] of [[admin,ids.pm],[clients.it,ids.pic],[clients.pic,ids.member],[clients.vpm,ids.pm]]) {
+    const saved = await bulk(client,'assignment',{...batch,assignee});
+    assert.ok(saved.tasks.slice(4,6).every(task => task.assignee === assignee));
+  }
+  const beforeBulk = (await admin('state')).body.state;
+  const changedPic = await bulk(admin,'assignment',{assignee:ids.vpm});
+  assert.ok(changedPic.tasks.slice(4,6).every(task => task.members.includes(ids.member)));
+  await admin(action,{action:'bulk',revision:beforeBulk.revision,data:{operation:'remind',ids:bulkIds}},409);
+  await admin(action,{action:'undo',data:{}});
+  assert.deepEqual((await admin('state')).body.state.tasks,beforeBulk.tasks);
+  await bulk(clients.member,'status',{ids:[bulkIds[0],created.state.tasks[6].id],status:'Done'},403);
+  assert.equal((await admin('state')).body.state.tasks[4].status,'Not Yet');
+  await bulk(clients.member,'status',{status:'In Progress'});
+  assert.ok((await clients.vpm('state')).body.state.tasks.slice(4,6).every(task => task.status === 'In Progress'));
+  await bulk(admin,'remind',{ids:[...bulkIds,bulkIds[0]]});
+  const notices = (await clients.member('state')).body.state.notifications;
+  assert.equal(notices.filter(item => item.kind === 'Reminder' && bulkIds.includes(item.task)).length,2);
   await clients.member('logout',{});
   await clients.member('state',undefined,401);
   await sql.query('delete from auth.users where id=$1',[people.get('pic@example.test')]);
