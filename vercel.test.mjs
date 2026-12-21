@@ -108,6 +108,9 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
     return client;
   };
   const admin = await signIn(ownerEmail);
+  const beforeEvent = await admin('push',{action:'settings',eventId:''});
+  assert.equal(beforeEvent.body.publicKey,vapid.publicKey);
+  await admin('push',{action:'preferences',eventId:'',settings:{}},400);
   const account = (await admin('state',undefined,200,{},true)).body.user;
   assert.equal(account.access,'admin');
   const byPassword = session();

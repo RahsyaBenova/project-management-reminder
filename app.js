@@ -752,7 +752,7 @@ function handleClick(event) {
   if (!current()) return;
   switch (action) {
     case 'push-settings': case 'push-enable': case 'push-disable': case 'push-test': case 'push-reset':
-      if (emailOtp && state) pushAction(action,target).catch(err => message(err.message));
+      if (emailOtp) pushAction(action,target).catch(err => message(err.message));
       break;
     case 'nav': goTo(id); break;
     case 'events': case 'sop-template': openModal(action); break;
@@ -786,7 +786,7 @@ function handleClick(event) {
     case 'task': case 'task-update': sequence = null; openTask(id,action === 'task-update' ? 'textarea[name="message"]' : ''); break;
     case 'sequence': sequence = assigned().filter(task => task.status !== 'Done').sort(urgentFirst).map(task => task.id); if (sequence.length) openTask(sequence[0]); break;
     case 'sequence-step': if (Number(id) === sequence?.length) closeModal(); else if (sequence?.[id]) openTask(sequence[id]); break;
-    case 'notifications': openModal(state ? 'notifications' : 'events'); break;
+    case 'notifications': openModal(state || emailOtp ? 'notifications' : 'events'); break;
     case 'profile': openModal('profile'); break;
     case 'close': closeModal(); break;
     case 'undo': change('undo'); break;

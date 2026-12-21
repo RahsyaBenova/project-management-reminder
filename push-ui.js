@@ -25,7 +25,7 @@ async function disconnectPush() {
 async function restorePushDevice() {
   const owner = localStorage.getItem('focus-push-owner');
   if (owner && owner !== currentId) await disconnectPush();
-  if (!state || owner !== currentId || !pushSupported || Notification.permission !== 'granted') return;
+  if (owner !== currentId || !pushSupported || Notification.permission !== 'granted') return;
   const subscription = await currentSubscription();
   if (!subscription) await enablePush((await pushCall('settings')).publicKey);
 }
@@ -85,7 +85,7 @@ function pushFields(settings,personal) {
       select('Event reminders','eventAudience',optionList([['team','Event team'],['leads','PM & VPM']],settings.eventAudience)));
 }
 function pushDrawer() {
-  const rules = {...pushConfig.defaults,...state.pushRules};
+  const rules = {...pushConfig.defaults,...state?.pushRules};
   const personal = {...rules,...pushConfig.settings};
   const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   let device;
@@ -96,6 +96,7 @@ function pushDrawer() {
     device = '<div class="row wrap">'+button('Test in 1 minute','push-test',{className:'btn primary'})+
       button('Disable this device','push-disable')+'</div>';
   } else device = button('Enable on this device','push-enable',{className:'btn primary'});
+  if (!state) return ['Push settings',device+'<p class="fine">Join or create an event to configure reminders. Signing out disconnects this device.</p>'];
   const own = modalForm('push-personal',pushFields(personal,true)+saveButton('Save my preferences'));
   const manage = canAssign() ? '<details class="rule"><summary class="strong">Event settings</summary>'+
     (pushConfig.templates.length ? select('Copy settings from','copy-rules',optionList([['','Choose another event'],...pushConfig.templates.map(item => [item.id,item.name])],'')) : '')+

@@ -27,14 +27,18 @@ export async function pushRequest(db,actor,input,publicKey) {
     return {enabled:false};
   }
   if (!publicKey) fail(503,'Push is not configured.');
-  if (!uuid.test(eventId)) fail(400,'Select an event.');
-  const row = await statement(db,'select state from events where id=?',eventId).first();
-  if (!row || !canOpen(JSON.parse(row.state).event,actor)) fail(404,'Event unavailable.');
+  let event;
+  if (eventId) {
+    if (!uuid.test(eventId)) fail(400,'Select an event.');
+    const row = await statement(db,'select state from events where id=?',eventId).first();
+    event = row && JSON.parse(row.state).event;
+    if (!event || !canOpen(event,actor)) fail(404,'Event unavailable.');
+  }
   if (action === 'settings') {
-    const prefs = await statement(db,'select settings from push_preferences where person_id=? and event_id=?',actor.id,eventId).first();
+    const prefs = event && await statement(db,'select settings from push_preferences where person_id=? and event_id=?',actor.id,eventId).first();
     const device = await statement(db,'select id from push_devices where person_id=? and subject=? and endpoint=?',actor.id,actor.subject,input.endpoint || '').first();
     const templates = [];
-    if (canAssign(JSON.parse(row.state).event,actor)) {
+    if (event && canAssign(event,actor)) {
       const sources = await statement(db,`select id,state::jsonb->'event' as event,state::jsonb->'pushRules' as rules
         from events where id<>? and state::jsonb->'pushRules' is not null`,eventId).all();
       for (const source of sources.results) {
@@ -44,6 +48,7 @@ export async function pushRequest(db,actor,input,publicKey) {
     return {publicKey,enabled:Boolean(device),settings:prefs?.settings || {},defaults:pushDefaults,templates};
   }
   if (action === 'preferences') {
+    if (!event) fail(400,'Select an event.');
     const settings = pushSettings(input.settings,true);
     await statement(db,`insert into push_preferences(person_id,event_id,settings) values(?,?,?::jsonb)
       on conflict(person_id,event_id) do update set settings=excluded.settings`,actor.id,eventId,JSON.stringify(settings)).run();
