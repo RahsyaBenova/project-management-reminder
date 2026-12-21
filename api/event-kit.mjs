@@ -12,6 +12,7 @@ export default {async fetch(request) {
         {status:503,headers:{'Cache-Control':'no-store'}});
     }
     handler = createVercelHandler({
+      vapid:process.env.EVENTS_VAPID ? JSON.parse(process.env.EVENTS_VAPID) : null,
       db:postgresStore(createPool(EVENTS_DATABASE_URL,SUPABASE_DB_CA)),
       auth:emailAuth(SUPABASE_URL,SUPABASE_PUBLISHABLE_KEY),
       ownerEmail:FOCUS_OWNER_EMAIL,

@@ -59,7 +59,7 @@ const notify = (state,user,task,kind,text,extra = {}) => {
 };
 function recordUpdate(state, task, actor, text, link = '', kind = 'Update') {
   task.updates.push({id:randomUUID(),author:actor.id,at:now(),text,link});
-  const people = new Set([state.event.pm,state.event.vpm,task.assigner,task.assignee]);
+  const people = new Set([state.event.pm,state.event.vpm,task.assigner,...participants(task)]);
   people.delete(actor.id);
   for (const id of people) notify(state,id,task,kind,`${actor.name} ${kind === 'Done' ? 'marked' : 'updated'} ${task.title}${kind === 'Done' ? ' done' : ''}.`);
 }
@@ -71,6 +71,12 @@ function assign(state, task, actor, pic, members) {
   const oldPic = task.assignee;
   if (oldPic === pic && JSON.stringify(task.members) === JSON.stringify(selected)) return;
   Object.assign(task,{assignee:pic,members:selected,assigner:actor.id});
+  for (const id of previous.filter(id => !participants(task).includes(id))) {
+    notify(state,id,task,'Reassigned',`You are no longer assigned to ${task.title}.`);
+  }
+  for (const id of participants(task).filter(id => previous.includes(id) && id !== oldPic && id !== pic)) {
+    notify(state,id,task,'Reassigned',`The team for ${task.title} changed.`);
+  }
   if (pic && oldPic !== pic) notify(state,pic,task,'Assignment',`You are the PIC for ${task.title}.`);
   for (const id of selected.filter(id => !previous.includes(id) || id === oldPic)) {
     notify(state,id,task,'Assignment',`You are assigned as a member to ${task.title}.`);
@@ -159,6 +165,36 @@ function saveRecord(collection,id,values) {
   if (id) Object.assign(find(collection,id),values);
   else collection.push({id:randomUUID(),...values});
 }
+export const pushDefaults = {
+  enabled:true, Assignment:true, Reassigned:true, Update:true, Done:true, Reminder:true,
+  deadlines:true, overdue:true, eventReminder:true, summary:false,
+  days:[7,3,1,0], eventDays:[3,1,0], time:'09:00', repeat:1,
+  quietStart:'', quietEnd:'', deadlineAudience:'participants', overdueAudience:'both',
+  eventAudience:'team', updateAudience:'both'
+};
+export function pushSettings(input,personal = false) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) fail(400,'Check notification settings.');
+  const result = {};
+  for (const [key,defaultValue] of Object.entries(pushDefaults)) {
+    if (personal && key.endsWith('Audience')) continue;
+    const value = input[key];
+    if (value === undefined) continue;
+    if (typeof defaultValue === 'boolean') result[key] = flag(value);
+    else if (Array.isArray(defaultValue)) {
+      if (!Array.isArray(value) || !value.length || value.length > 31 ||
+          value.some(day => !Number.isInteger(day) || day < 0 || day > 365)) fail(400,'Enter 1–31 day offsets between 0 and 365.');
+      result[key] = [...new Set(value)];
+    } else if (key === 'repeat') {
+      if (!Number.isInteger(value) || value < 1 || value > 30) fail(400,'Choose a repeat interval of 1–30 days.');
+      result[key] = value;
+    } else if (key.endsWith('Audience')) {
+      result[key] = pick(value,key === 'eventAudience' ? ['team','leads'] : ['participants','leads','both']);
+    } else result[key] = key !== 'time' && value === '' ? '' : clockTime(value);
+  }
+  if (Boolean(result.quietStart) !== Boolean(result.quietEnd) ||
+      (result.quietStart && result.quietStart === result.quietEnd)) fail(400,'Enter two different quiet hour times.');
+  return result;
+}
 function bulkCommand(state, actor, people, data) {
   const action = pick(data.operation,['assignment','remind','status']);
   if (action !== 'status') requireAccess(canAssign(state.event,actor));
@@ -189,11 +225,19 @@ export function command(state, actor, people, action, data) {
   const task = () => find(state.tasks,data.id);
   const writableTask = () => {const entry = task(); requireAccess(canWork(state.event,entry,actor)); return entry;};
   switch (action) {
+    case 'push-rules':
+      requireAccess(mayAssign);
+      state.pushRules = pushSettings(data);
+      return 'Event notification settings saved.';
     case 'bulk': return bulkCommand(state,actor,people,data);
     case 'assignment': {
       requireAccess(mayAssign);
       const entry = task();
-      Object.assign(entry,schedule(data));
+      const dates = schedule(data);
+      if (entry.start !== dates.start || entry.due !== dates.due) {
+        for (const id of participants(entry)) notify(state,id,entry,'Reassigned',`Dates changed for ${entry.title}.`);
+      }
+      Object.assign(entry,dates);
       assign(state,entry,actor,clean(data.assignee,80),data.members);
       return 'Assignment saved.';
     }
@@ -217,7 +261,13 @@ export function command(state, actor, people, action, data) {
     }
     case 'step': {
       const step = find(writableTask().steps,data.step);
-      step.done = flag(data.done);
+      const done = flag(data.done);
+      if (step.done !== done) {
+        step.done = done;
+        for (const id of [state.event.pm,state.event.vpm]) {
+          if (id !== actor.id) notify(state,id,task(),'Update',`${actor.name} updated the checklist for ${task().title}.`);
+        }
+      }
       return step.done ? 'SOP step checked.' : 'SOP step reopened.';
     }
     case 'update':

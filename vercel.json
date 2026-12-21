@@ -12,6 +12,10 @@
     {"source": "/events/api/:path*", "destination": "/api/event-kit?kit_route=:path*"}
   ],
   "headers": [
+    {"source":"/events/sw.js","headers":[
+      {"key":"Service-Worker-Allowed","value":"/events"},
+      {"key":"Cache-Control","value":"no-cache"}
+    ]},
     {
       "source": "/events",
       "headers": [

@@ -48,7 +48,7 @@ const loginAttempts = new Map();
 const cookieName = secure ? '__Host-focus_event_session' : 'focus_event_session';
 const week = 7*86400;
 const temporaryFallbackHash = `${randomBytes(16).toString('hex')}:${randomBytes(64).toString('hex')}`;
-const changeNeedsRevision = new Set(['bulk','assignment','team-save','slot-save','item-save','budget-save','rule-list']);
+const changeNeedsRevision = new Set(['push-rules','bulk','assignment','team-save','slot-save','item-save','budget-save','rule-list']);
 
 const publicPerson = ({id,name,email,division,access}) => ({id,name,email,division,access,role:division,color:'green'});
 const listEvents = () => allEvents.all().map(row => ({id:row.id,state:JSON.parse(row.state)}));

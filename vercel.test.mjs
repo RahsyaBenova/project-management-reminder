@@ -6,6 +6,8 @@ import { PGlite } from '@electric-sql/pglite';
 import { postgresStore } from './postgres-store.mjs';
 import { emailAuth } from './supabase-auth.mjs';
 import { createVercelHandler } from './vercel-handler.mjs';
+import { dispatchPush, messagesFor } from './push-service.mjs';
+import webpush from 'web-push';
 
 const base = 'https://main.example.test';
 const otp = '123456';
@@ -21,6 +23,7 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
     create table auth.users(id uuid primary key);
   `);
   await sql.exec(await readFile(new URL('./supabase/migrations/20261218134251_focus_event_kit.sql',import.meta.url),'utf8'));
+  await sql.exec(await readFile(new URL('./supabase/migrations/20261221120000_push_devices.sql',import.meta.url),'utf8'));
   const pool = {connect:async () => ({query:async (statement,values) => {
     const result = await sql.query(statement,values);
     return {...result,rowCount:result.affectedRows || 0};
@@ -63,7 +66,8 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
       access_token:'this-token-must-not-be-exposed'
     });
   });
-  const handler = createVercelHandler({db,auth,ownerEmail});
+  const vapid = webpush.generateVAPIDKeys();
+  const handler = createVercelHandler({db,auth,ownerEmail,vapid});
   const linkCode = randomUUID();
 
   function session() {
@@ -140,6 +144,37 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   assert.equal((await clients.outsider('state')).body.state,null);
   const task = created.state.tasks[0];
   const action = 'events/' + created.activeEventId + '/command';
+  const eventId = created.activeEventId;
+  const subscription = {endpoint:'https://fcm.googleapis.com/test-only',keys:{
+    p256dh:webpush.generateVAPIDKeys().publicKey,auth:Buffer.alloc(16,1).toString('base64url')
+  }};
+  const enable = {action:'enable',eventId,subscription};
+  await clients.outsider('push',enable,404);
+  await clients.member('push',{...enable,subscription:{...subscription,endpoint:'https://example.test'}},400);
+  await clients.member('push',enable);
+  const info = (await clients.member('push',{action:'settings',eventId,endpoint:subscription.endpoint})).body;
+  assert.equal(info.enabled,true);
+  assert.equal(info.publicKey,vapid.publicKey);
+  assert.ok(!JSON.stringify(info).includes(vapid.privateKey));
+  await clients.member('push',{action:'preferences',eventId,settings:{days:[-1]}},400);
+  await clients.member('push',{action:'preferences',eventId,settings:{days:[3,1,0]}});
+  await clients.member(action,{action:'push-rules',revision:created.state.revision,data:{enabled:false}},403);
+  await clients.member('push-dispatch',{},403);
+  const tick = async () => (await sql.query('insert into focus_event_kit.push_ticks default values returning token')).rows[0].token;
+  const sent = [];
+  const deliver = async (device,payload,options) => {
+    const request = webpush.generateRequestDetails(device,payload,options);
+    assert.ok(request.body.length);
+    sent.push(JSON.parse(payload));
+  };
+  await clients.member('push',{action:'test',eventId,endpoint:subscription.endpoint});
+  const ticket = await tick();
+  await dispatchPush(db,ticket,vapid,deliver);
+  assert.equal(sent.length,0);
+  await assert.rejects(dispatchPush(db,ticket,vapid,deliver),{status:403});
+  await dispatchPush(db,await tick(),vapid,deliver,new Date(Date.now()+125000));
+  assert.equal(sent.length,1);
+  assert.match(sent[0].tag,/^test:/);
   const assignment = {
     action:'assignment',revision:created.state.revision,
     data:{id:task.id,assignee:ids.pic,members:[ids.member],start:'',due:''}
@@ -158,6 +193,11 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
     assert.equal(after.state.tasks[index].assigner,before.user.id);
   }
   const member = await clients.member('state');
+  await dispatchPush(db,await tick(),vapid,deliver);
+  const count = sent.length;
+  assert.ok(sent.some(message => message.task === task.id && message.event === eventId));
+  await dispatchPush(db,await tick(),vapid,deliver);
+  assert.equal(sent.length,count);
   assert.equal(member.body.state.tasks[0].assignee,ids.pic);
   assert.ok(member.body.state.tasks[0].members.includes(ids.member));
   assert.ok(member.body.state.notifications.some(notice => notice.kind === 'Assignment'));
@@ -217,9 +257,36 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   await bulk(admin,'remind',{ids:[...bulkIds,bulkIds[0]]});
   const notices = (await clients.member('state')).body.state.notifications;
   assert.equal(notices.filter(item => item.kind === 'Reminder' && bulkIds.includes(item.task)).length,2);
-  await clients.member('logout',{});
+  const eventRevision = (await clients.vpm('state')).body.state.revision;
+  await clients.vpm(action,{action:'push-rules',revision:eventRevision,data:{enabled:false}});
+  await dispatchPush(db,await tick(),vapid,deliver);
+  assert.equal(sent.length,count);
+  await clients.member('logout',{endpoint:subscription.endpoint});
+  assert.equal((await sql.query('select * from focus_event_kit.push_devices')).rows.length,0);
   await clients.member('state',undefined,401);
   await sql.query('delete from auth.users where id=$1',[people.get('pic@example.test')]);
   await clients.pic('state',undefined,401);
   assert.equal((await sql.query("select has_schema_privilege('anon','focus_event_kit','usage') as can_read")).rows[0].can_read,false);
+});
+
+test('background schedule respects event limits, personal timing, quiet hours and completed tasks',() => {
+  const device = {person_id:'member',enabled_at:'2026-01-01'};
+  const task = {id:'t',title:'Venue',assignee:'member',members:[],due:'2027-02-10',status:'In Progress'};
+  const state = {event:{name:'Test',date:'2027-02-12',team:['member']},tasks:[task],notifications:[]};
+  const run = (day,settings={}) => messagesFor(device,'e',state,settings,new Date('2027-02-'+day+'T02:00:00Z'));
+  for (const day of ['03','07','09','10','11']) assert.ok(run(day).some(item => item.task === 't'));
+  assert.deepEqual(run('07',{quietStart:'22:00',quietEnd:'10:00'}),[]);
+  assert.deepEqual(run('07',{time:'10:00'}),[]);
+  assert.deepEqual(run('07',{deadlines:false}),[]);
+  assert.deepEqual(run('07',{days:[1]}),[]);
+  assert.equal(run('08',{days:[2],summary:true}).length,1);
+  state.pushRules = {summary:true};
+  assert.equal(run('08',{days:[2],summary:true}).length,2);
+  state.pushRules = {deadlines:false};
+  assert.deepEqual(run('07',{deadlines:true}),[]);
+  task.status='Done';
+  assert.equal(run('12').length,1);
+  assert.equal(run('12')[0].body,'Event today');
+  state.event.team = [];
+  assert.deepEqual(run('12'),[]);
 });

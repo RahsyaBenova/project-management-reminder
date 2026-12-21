@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createWorker, resolvePerson } from './sites-worker.mjs';
 import { fail } from './event-service.mjs';
+import { dispatchPush, pushRequest } from './push-service.mjs';
 
 const prefix = '/events/api/';
 const sessionAge = 8*3600;
@@ -37,7 +38,7 @@ async function authBody(request) {
   return body;
 }
 
-export function createVercelHandler({db,auth,ownerEmail,secure = true}) {
+export function createVercelHandler({db,auth,ownerEmail,secure = true,vapid = null}) {
   const owner = ownerEmail ? emailValue(ownerEmail) : '';
   const cookieName = secure ? '__Host-focus_kit' : 'focus_kit';
   const verifierName = cookieName + '_pkce';
@@ -68,6 +69,10 @@ export function createVercelHandler({db,auth,ownerEmail,secure = true}) {
     try {
       const url = new URL(request.url);
       const path = url.pathname.startsWith(prefix) ? url.pathname.slice(prefix.length) : url.searchParams.get('kit_route') || '';
+      if (request.method === 'POST' && path === 'push-dispatch') {
+        const ticket = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9-]+)$/i)?.[1];
+        return json(await dispatchPush(db,ticket,vapid));
+      }
       const previous = readCookie(request,cookieName);
       const token = /^[0-9a-f]{64}$/.test(previous || '') ? previous : null;
       if (request.method === 'POST' && path === 'email-password') {
@@ -116,13 +121,20 @@ export function createVercelHandler({db,auth,ownerEmail,secure = true}) {
         return response;
       }
       if (request.method === 'POST' && path === 'logout') {
-        await authBody(request);
+        const input = await authBody(request);
+        if (input.endpoint && token) {
+          const owner = await session(token);
+          if (owner) await pushRequest(db,owner,{action:'disable',endpoint:input.endpoint});
+        }
         await dropSession(token);
         return json({emailOtp:true,signedIn:false},200,cookie('',0));
       }
       const actor = await session(token);
       if (request.method === 'GET' && path === 'session') return json({emailOtp:true,signedIn:Boolean(actor)});
       if (!actor) fail(401,'Sign in to continue.');
+      if (request.method === 'POST' && path === 'push') {
+        return json(await pushRequest(db,actor,await authBody(request),vapid?.publicKey));
+      }
       if (!/^(?:state|events|people|import|events\/[0-9a-f-]+\/command)$/.test(path)) fail(404,'Page unavailable.');
       if (path.endsWith('/command') && !uuid.test(path.split('/')[1])) fail(404,'Event unavailable.');
       const event = url.searchParams.get('event');

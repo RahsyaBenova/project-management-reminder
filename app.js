@@ -18,7 +18,8 @@ const statusOptions = ['Not Yet','In Progress','Done'];
 const divisions = ['PM & VPM','EO','LO','Logistic','Design','Social Media','Marketing','Multimedia','Documentation','MC','Admin','IT'];
 let eventSop = [];
 let people = [], events = [], state = null, viewer = null;
-let activeEventId = sessionStorage.getItem('focus-event-kit.active-event') || '';
+const launchQuery = new URLSearchParams(location.search);
+let activeEventId = launchQuery.get('event') || sessionStorage.getItem('focus-event-kit.active-event') || '';
 let currentId = '';
 let authMode = 'loading', stream = null, syncRequested = false, posting = false;
 let siteAuth = false, emailOtp = false, otpEmail = '', syncTimer = null, syncTag = '';
@@ -82,7 +83,7 @@ function applyState(snapshot) {
   state = snapshot.state;
   sessionStorage.setItem('focus-event-kit.active-event',activeEventId);
   if (changedEvent) {bulkSelection = null; closeModal();}
-  deliverBrowserReminders();
+  if (!emailOtp) deliverBrowserReminders();
 }
 async function refreshLive() {
   if (posting) {syncRequested = true; return;}
@@ -359,7 +360,7 @@ function renderModal(reset = false) {
     'edit-slot':slotEditor,'edit-item':itemEditor,'edit-budget':budgetEditor,'task-picker':taskPicker,
     'copy-text':copyText,events:eventsDrawer,'new-event':() => eventEditor(true),
     team:() => eventEditor(false),assignment:assignmentEditor,'sop-template':templateDrawer,people:personEditor,'import-event':importEditor,
-    'setsail-draft':ticketDraft,bulk:bulkEditor
+    'setsail-draft':ticketDraft,bulk:bulkEditor,'push-settings':() => pushDrawer()
   };
   const [title,body] = renderers[modal.type](modal.id);
   dialog.innerHTML = `<header class="dialog-head"><h2 id="drawer-title">${html(title)}</h2>${button('','close',{className:'icon-button',icon:'close',size:20,label:'Close drawer'})}</header><div class="dialog-body">${body}</div>`;
@@ -417,7 +418,7 @@ function ticketDraft(id) {
 }
 function notificationsDrawer() {
   const list = noticesFor(currentId);
-  return ['Notifications',`<div class="row between"><p class="small muted">${unread().length} unread</p>${button('Mark all as read','read-all',{className:'text-button',disabled:!unread().length})}</div><div>${list.length ? list.map(n => button(`<span class="stat-icon ${n.kind === 'Overdue' ? 'red' : 'green'}">${icon(n.kind === 'Overdue' ? 'alert' : 'bell',15)}</span><span><span class="tiny strong">${html(n.kind)}</span><span class="notice-copy">${html(n.text)}</span><span class="fine">${html(timeText(n.at))}</span></span>`,'notification',{className:`notification ${n.read ? '' : 'unread'}`,id:n.id})).join('') : empty('No notifications yet.')}</div><div class="rule"><label class="check-row"><input type="checkbox" data-change="browser" ${localStorage.getItem('focus-event-kit.browser-enabled.' + currentId) === 'yes' ? 'checked' : ''}><span>Enable browser reminders</span></label><p class="fine">Browser reminders can appear while Focus Event Kit is open and your browser allows notifications.</p></div>`];
+  return ['Notifications',`${emailOtp ? button('Push settings','push-settings',{icon:'bell'}) : ''}<div class="row between"><p class="small muted">${unread().length} unread</p>${button('Mark all as read','read-all',{className:'text-button',disabled:!unread().length})}</div><div>${list.length ? list.map(n => button(`<span class="stat-icon ${n.kind === 'Overdue' ? 'red' : 'green'}">${icon(n.kind === 'Overdue' ? 'alert' : 'bell',15)}</span><span><span class="tiny strong">${html(n.kind)}</span><span class="notice-copy">${html(n.text)}</span><span class="fine">${html(timeText(n.at))}</span></span>`,'notification',{className:`notification ${n.read ? '' : 'unread'}`,id:n.id})).join('') : empty('No notifications yet.')}</div>${emailOtp ? '' : `<div class="rule"><label class="check-row"><input type="checkbox" data-change="browser" ${localStorage.getItem('focus-event-kit.browser-enabled.' + currentId) === 'yes' ? 'checked' : ''}><span>Enable browser reminders</span></label><p class="fine">Browser reminders can appear while Focus Event Kit is open and your browser allows notifications.</p></div>`}`];
 }
 function profileDrawer() {
   const logout = siteAuth ? '<a class="btn" href="/signout-with-chatgpt?return_to=/" target="_top">Sign out</a>' : button('Log out','logout',{icon:'logOut'});
@@ -557,9 +558,17 @@ async function loadSession(session) {
     if (next.signedIn && !next.mustChange) {
       applyState(await api('/api/state?event=' + encodeURIComponent(activeEventId)));
       listenForSync();
+      if (emailOtp) restorePushDevice().catch(() => {});
     }
   } catch { authMode = 'unavailable'; }
   render();
+  if (viewer && launchQuery.has('event')) {
+    const target = launchQuery.get('task');
+    if (launchQuery.get('event') === activeEventId && taskBy(target)) openTask(target);
+    launchQuery.delete('event');
+    launchQuery.delete('task');
+    history.replaceState(null,'',location.pathname);
+  }
 }
 function taskPicker() {
   return ['Post a quick update',modalForm('quick-update',select('Task','task',optionList([['','Choose a task'],...state.tasks.filter(canWork).sort(urgentFirst).map(task => [task.id,task.title])],''),'required') + textarea('Progress update','message',modal.draft,'required rows="3"') + input('Link (optional)','link','','url','placeholder="https://"') + saveButton('Post update'))];
@@ -629,6 +638,7 @@ async function submitAuth(form,kind,values) {
   if (posting) return;
   posting = true;
   try {
+    if (kind === 'logout' && emailOtp) values.endpoint = await disconnectPush();
     const result = await api('/api/' + kind,kind === 'otp-verify' ? {...values,email:otpEmail} : values);
     if (kind === 'otp-request') {
       otpEmail = values.email.trim();
@@ -657,6 +667,10 @@ function handleSubmit(event) {
   if (!current()) return;
   if (['chat','quick'].includes(kind)) {submitChat(values.message,kind === 'quick'); return;}
   const error = text => showError(form,text);
+  if (kind === 'push-personal' || kind === 'push-event') {
+    savePushForm(form,kind,data,error).catch(err => error(err.message));
+    return;
+  }
   if (kind === 'event-new') {
     sendChange('/api/events',{...values,members},result => showPage(result.created ? 'Tasks' : 'Today'),error);
     return;
@@ -737,6 +751,9 @@ function handleClick(event) {
   if (action === 'logout') {submitAuth(app,'logout',{}); return;}
   if (!current()) return;
   switch (action) {
+    case 'push-settings': case 'push-enable': case 'push-disable': case 'push-test': case 'push-reset':
+      if (emailOtp && state) pushAction(action,target).catch(err => message(err.message));
+      break;
     case 'nav': goTo(id); break;
     case 'events': case 'sop-template': openModal(action); break;
     case 'new-event': case 'people':

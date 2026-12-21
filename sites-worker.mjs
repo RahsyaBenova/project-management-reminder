@@ -1,7 +1,7 @@
 // The Sites build inlines the shared event service, template, and browser assets.
 import { canAssign, canOpen, command, deadlineNotices, divisions, eventDetails, fail, importEvent, newEvent, support, template } from './event-service.mjs';
 
-const changeNeedsRevision = new Set(['bulk','assignment','team-save','slot-save','item-save','budget-save','rule-list']);
+const changeNeedsRevision = new Set(['push-rules','bulk','assignment','team-save','slot-save','item-save','budget-save','rule-list']);
 const contentHeaders = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 const json = (data,status = 200) => Response.json(data,{status,headers:contentHeaders});
 const personView = ({id,name,email,division,access}) => ({id,name,email,division,access,role:division,color:'green'});
