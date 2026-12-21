@@ -146,10 +146,16 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   };
   await clients.outsider(action,assignment,404);
   await clients.member(action,assignment,403);
+  await clients.pm('people',{name:'Extra IT',email:'new-it@example.test',division:'IT'},403);
+  await clients.pm(action,{...assignment,data:{...assignment.data,members:[ids.outsider]}},400);
+  await clients.pm(action,{...assignment,data:{...assignment.data,assignee:ids.outsider}},400);
+  await clients.pm(action,{...assignment,data:{...assignment.data,start:'2027-02-15',due:'2027-02-10'}},400);
   await clients.pic(action,{action:'focus',data:{message:'Assign Lead event operations to pic due tomorrow'}},403);
-  for (const client of [clients.pm,clients.vpm,clients.it,admin]) {
-    const revision = (await client('state')).body.state.revision;
-    await client(action,{...assignment,revision});
+  for (const [index,client] of [clients.pm,clients.vpm,clients.it,admin].entries()) {
+    const {body:before} = await client('state');
+    const data = {...assignment.data,id:created.state.tasks[index].id};
+    const {body:after} = await client(action,{...assignment,data,revision:before.state.revision});
+    assert.equal(after.state.tasks[index].assigner,before.user.id);
   }
   const member = await clients.member('state');
   assert.equal(member.body.state.tasks[0].assignee,ids.pic);
@@ -157,11 +163,28 @@ test('Vercel /events uses Supabase identity, PostgreSQL, and server-side assignm
   assert.ok(member.body.state.notifications.some(notice => notice.kind === 'Assignment'));
   assert.ok(member.body.state.notifications.every(notice => notice.user === ids.member));
   await clients.member('state',undefined,304,{'If-None-Match':member.etag});
+  await clients.pic(action,{...assignment,revision:member.body.state.revision},403);
+  await clients.member(action,{action:'status',data:{id:created.state.tasks[4].id,status:'Done'}},403);
+  await clients.member(action,{action:'update',data:{id:task.id,message:'Venue confirmed',link:''}});
+  await clients.pm(action,{action:'remind',data:{id:task.id}});
+  assert.ok((await clients.pic('state')).body.state.notifications.some(item => item.kind === 'Reminder'));
   await clients.member(action,{action:'step',data:{id:task.id,step:task.steps[0].id,done:true}});
   assert.equal((await clients.vpm('state')).body.state.tasks[0].steps[0].done,true);
   await clients.pic(action,{action:'status',data:{id:task.id,status:'Done'}});
   assert.equal((await clients.pm('state')).body.state.tasks[0].status,'Done');
   await admin(action,assignment,409);
+  const team = {name:'Forum',date:'2027-03-01',pm:ids.pic,vpm:ids.vpm,members:[ids.pm,ids.member]};
+  const revision = (await admin('state')).body.state.revision;
+  await clients.member(action,{action:'team-save',data:team,revision},403);
+  await admin(action,{action:'team-save',data:{...team,vpm:ids.pic},revision},400);
+  const {body:changed} = await admin(action,{action:'team-save',data:team,revision});
+  const reassignment = {...assignment,revision:changed.state.revision,data:{...assignment.data,assignee:ids.pm}};
+  await clients.pm(action,reassignment,403);
+  await clients.pic(action,reassignment);
+  const updated = (await clients.member('state')).body.state.tasks[0];
+  assert.equal(updated.assignee,ids.pm);
+  assert.equal(updated.status,'Done');
+  assert.ok(updated.updates.some(item => item.text === 'Venue confirmed'));
   await clients.member('logout',{});
   await clients.member('state',undefined,401);
   await sql.query('delete from auth.users where id=$1',[people.get('pic@example.test')]);

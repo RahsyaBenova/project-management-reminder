@@ -328,7 +328,8 @@ function renderModal(reset = false) {
     task:taskDrawer,notifications:notificationsDrawer,profile:profileDrawer,'add-task':taskEditor,
     'edit-slot':slotEditor,'edit-item':itemEditor,'edit-budget':budgetEditor,'task-picker':taskPicker,
     'copy-text':copyText,events:eventsDrawer,'new-event':() => eventEditor(true),
-    team:() => eventEditor(false),assignment:assignmentEditor,'sop-template':templateDrawer,people:personEditor,'import-event':importEditor
+    team:() => eventEditor(false),assignment:assignmentEditor,'sop-template':templateDrawer,people:personEditor,'import-event':importEditor,
+    'setsail-draft':ticketDraft
   };
   const [title,body] = renderers[modal.type](modal.id);
   dialog.innerHTML = `<header class="dialog-head"><h2 id="drawer-title">${html(title)}</h2>${button('','close',{className:'icon-button',icon:'close',size:20,label:'Close drawer'})}</header><div class="dialog-body">${body}</div>`;
@@ -347,11 +348,42 @@ function taskDrawer(id) {
   const sequenceControls = index < 0 ? '' : `<div class="row between"><p class="small muted">Task ${index+1} of ${sequence.length}</p><div class="row">${button('Previous','sequence-step',{id:index-1,disabled:index === 0})}${button(index === sequence.length-1 ? 'Finish' : 'Next task','sequence-step',{id:index+1,icon:'arrow',className:'btn primary'})}</div></div>`;
   const steps = task.steps.length ? `<section class="stack" aria-labelledby="checklist-title" style="gap:8px"><div class="row between wrap"><h3 class="panel-title" id="checklist-title">SOP checklist</h3><span class="small muted">${done} / ${task.steps.length} completed</span></div>${progress(done,task.steps.length)}<div>${task.steps.map(step => `<label class="check-row ${step.done ? 'done' : ''}"><input type="checkbox" data-change="step" data-id="${html(step.id)}" ${step.done ? 'checked' : ''} ${editable ? '' : 'disabled'}><span>${html(step.text)}</span></label>`).join('')}</div>${editable && done === task.steps.length && task.status !== 'Done' ? `<div class="objective row between wrap"><strong>All steps are complete.</strong>${button('Mark done','done',{className:'btn primary',icon:'check',id:task.id})}</div>` : ''}</section>` : '<p class="fine">No SOP steps have been added to this task.</p>';
   const updateList = task.updates.length ? task.updates.map(update => `<div class="activity row">${avatar(update.author)}<div class="grow"><p><strong>${html(user(update.author)?.name || update.authorName || 'Former member')}</strong></p><time datetime="${html(update.at)}">${html(timeText(update.at))}</time><p style="margin-top:4px">${html(update.text)}</p>${external(update.link,'Open attached link')}</div></div>`).join('') : '<p class="fine">No updates yet.</p>';
-  const assigneeField = `<div class="stack" style="gap:5px"><p class="small"><strong>PIC</strong> · ${html(user(task.assignee)?.name || 'Unassigned')}</p><p class="small"><strong>Members</strong> · ${html((task.members || []).map(id => user(id)?.name).filter(Boolean).join(', ') || 'None')}</p>${canAssign() ? `<div>${button('Edit assignment','assignment',{id,icon:'edit'})}</div>` : ''}</div>`;
+  const assignmentActions = canAssign() ? `<div class="row wrap">
+    ${button('Edit assignment','assignment',{id,icon:'edit'})}
+    ${button('SetSail ticket draft','setsail-draft',{id})}
+  </div>` : '';
+  const assigneeField = `<div class="stack" style="gap:5px"><p class="small"><strong>PIC</strong> · ${html(user(task.assignee)?.name || 'Unassigned')}</p><p class="small"><strong>Members</strong> · ${html((task.members || []).map(id => user(id)?.name).filter(Boolean).join(', ') || 'None')}</p>${assignmentActions}</div>`;
   const statusField = select('Status','status',optionList(statusOptions,task.status),`data-change="status" data-id="${html(id)}" ${editable ? '' : 'disabled'}`);
   const reminder = `Reminder from ${current().name}: ${task.title}${task.due ? ' is due ' + dateText(task.due) : ''}.`;
   const managerActions = participants(task).length ? `<div class="row wrap">${button('Send reminder','remind',{id,className:'btn soft',icon:'bell'})}${external('https://wa.me/?text=' + encodeURIComponent(reminder),'Share via WhatsApp')}</div>` : '';
   return [task.title,`${sequenceControls}<div class="meta">${task.sop ? tag('SOP ' + task.sop,'green') : ''}${tag(task.division)}${task.start ? `<span>Starts ${html(dateText(task.start))}</span>` : ''}<span class="${dueBucket(task) === 'Overdue' ? 'danger' : ''}">${task.due ? 'Due ' + html(dateText(task.due)) : 'No deadline'}</span></div><div class="form-grid">${assigneeField}${statusField}</div>${task.note ? `<p class="objective"><strong>Objective</strong><br>${html(task.note)}</p>` : ''}${steps}<section class="stack rule" aria-labelledby="updates-heading"><h3 class="panel-title" id="updates-heading">Updates &amp; activity</h3><div>${updateList}</div>${editable ? modalForm('update',textarea('Post a progress update','message','','required rows="2"') + input('Link (optional)','link','','url','placeholder="https://"') + saveButton('Post update'),id) : ''}</section>${canAssign() ? managerActions : editable ? `<div class="row wrap">${button('Notify PM / VPM','notify-pm',{id,icon:'bell'})}${task.status !== 'Done' ? button('Mark done','done',{id,icon:'check',className:'btn soft'}) : ''}</div>` : ''}`];
+}
+function ticketDraft(id) {
+  const task = taskBy(id);
+  if (!canAssign() || !task) return ['Draft unavailable',''];
+  const names = ids => ids.map(personId => user(personId)?.name).filter(Boolean).join(', ');
+  const description = [
+    state.event.name,
+    task.note,
+    'PIC: ' + (user(task.assignee)?.name || 'Unassigned'),
+    'Members: ' + (names(task.members) || 'None'),
+    ...task.steps.map(step => (step.done ? '[x] ' : '[ ] ') + step.text)
+  ].filter(Boolean).join('\n');
+  const title = task.sop ? '[SOP ' + task.sop + '] ' + task.title : task.title;
+  const fields = [
+    ['Ticket Name',title],
+    ['Description',description],
+    ['Assigned to',names(participants(task))],
+    ['Start Date',task.start],
+    ['Due Date',task.due],
+    ['Status',task.status === 'Not Yet' ? 'Backlog' : task.status]
+  ];
+  return ['SetSail ticket draft',`<p class="small muted">Copy these fields into Create Ticket. Select the matching project, check its members and confirm the suggested status in SetSail.</p>
+    ${fields.filter(([,value]) => value).map(([label,value]) => `<div class="stack" style="gap:5px">
+      <div class="row between"><strong>${label}</strong>${button('Copy','copy-ticket-field',{className:'text-button',label:'Copy ' + label})}</div>
+      <textarea readonly aria-label="${label}" rows="${label === 'Description' ? 7 : 2}">${html(value)}</textarea>
+    </div>`).join('')}
+    <div class="row wrap">${external('https://setsail.president.ac.id/admin','Open SetSail Admin')}${button('Back to task','task',{id})}</div>`];
 }
 function notificationsDrawer() {
   const list = noticesFor(currentId);
@@ -653,7 +685,14 @@ function handleClick(event) {
       if (canCreate()) openModal(action); break;
     case 'import-event':
       if (current().access === 'admin') openModal(action); break;
-    case 'team': case 'assignment': case 'add-task':
+    case 'copy-ticket-field': {
+      const field = target.parentElement.nextElementSibling;
+      field.select();
+      if (!navigator.clipboard) message('Copy the selected text.');
+      else navigator.clipboard.writeText(field.value).then(() => message('Copied.')).catch(() => message('Copy the selected text.'));
+      break;
+    }
+    case 'team': case 'assignment': case 'add-task': case 'setsail-draft':
       if (state && canAssign()) openModal(action,id); break;
     case 'open-event': switchEvent(id); break;
     case 'sop-filter': sopOnly = !sopOnly; divisionFilter = 'All'; render(); break;
@@ -742,7 +781,7 @@ function redrawLive() {
     const replacement = app.querySelector('.quick input');
     if (replacement) {replacement.value = draft || ''; if (focused) replacement.focus({preventScroll:true});}
   }
-  if (['task','notifications','events'].includes(modal?.type)) renderModal();
+  if (['task','notifications','events','setsail-draft'].includes(modal?.type)) renderModal();
 }
 window.addEventListener('online',refreshLive);
 document.addEventListener('visibilitychange',() => {if (!document.hidden && current()) refreshLive();});
